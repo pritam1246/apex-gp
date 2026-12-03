@@ -204,6 +204,8 @@ addEventListener('keydown', e => {
   onKey(e.code);
 });
 addEventListener('keyup', e => keys.delete(e.code));
+for (const ev of ['pointerdown', 'mousedown', 'touchend', 'click', 'keyup']) addEventListener(ev, () => audio.unlock(), { capture: true });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) audio.unlock(); });
 addEventListener('blur', () => keys.clear());
 stage.addEventListener('mousedown', e => {
   audio.unlock();
@@ -233,8 +235,19 @@ function readInput(dt) {
 // ============================================================ audio (WebAudio synth: engine, wind, beeps)
 const audio = {
   ctx: null, on: false,
+  get running() { return !!this.ctx && this.ctx.state === 'running'; },
+  // Browsers only let sound start inside a user gesture, and may suspend it again (reload, tab switch, Bluetooth
+  // output change). So every key/click/touch tries again: build the graph if needed, then resume.
   unlock() {
-    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
+    try {
+      if (!this.ctx || this.ctx.state === 'closed' || !this.on) this.build();
+      if (this.ctx && this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+      if (this.ctx && !this.primed) { const b = this.ctx.createBuffer(1, 1, 22050), src = this.ctx.createBufferSource(); src.buffer = b; src.connect(this.ctx.destination); src.start(0); this.primed = true; }
+    } catch {}
+  },
+  build() {
+    try { this.ctx?.close?.(); } catch {}
+    this.on = false; this.primed = false;
     try {
       const C = this.ctx = new (window.AudioContext || window.webkitAudioContext)();
       this.master = C.createGain(); this.master.gain.value = 0.55; this.master.connect(C.destination);
@@ -253,7 +266,7 @@ const audio = {
       this.ro = C.createOscillator(); this.ro.type = 'sawtooth'; this.rlp = C.createBiquadFilter(); this.rlp.type = 'lowpass'; this.rlp.frequency.value = 900; this.rg = C.createGain(); this.rg.gain.value = 0;
       this.ro.connect(this.rlp); this.rlp.connect(this.rg); this.rg.connect(this.master); this.ro.start();
       this.on = true;
-    } catch { this.on = false; }
+    } catch { this.on = false; this.ctx = null; }
   },
   engine(rpm, thr, vel, level, offTrack, rivalNear, rivalRpm) {
     if (!this.on) return; const t = this.ctx.currentTime, f0 = rpm / 60 * 3;
@@ -270,6 +283,19 @@ const audio = {
     o.type = type; o.frequency.value = freq; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     o.connect(g); g.connect(this.master); o.start(t); o.stop(t + dur + 0.05);
   },
+  noise(vol, dur, f0, f1, q = 0.8) {
+    if (!this.on) return; const C = this.ctx, t = C.currentTime;
+    if (!this.nbuf) { this.nbuf = C.createBuffer(1, C.sampleRate, C.sampleRate); const d = this.nbuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+    const src = C.createBufferSource(), bp = C.createBiquadFilter(), g = C.createGain(); src.buffer = this.nbuf;
+    bp.type = 'bandpass'; bp.Q.value = q; bp.frequency.setValueAtTime(f0, t); bp.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    src.connect(bp); bp.connect(g); g.connect(this.master); src.start(t, Math.random() * 0.5); src.stop(t + dur + 0.05);
+  },
+  crash(vol = 0.6) {   // body thump + crunch + metal ring
+    if (!this.on) return; this.thud(vol); this.noise(vol * 0.9, 0.35, 2400, 300, 0.7); this.noise(vol * 0.35, 0.6, 5200, 3000, 4);
+    const C = this.ctx, t = C.currentTime; for (const f of [1870, 2630]) { const o = C.createOscillator(), g = C.createGain(); o.type = 'triangle'; o.frequency.value = f * (0.95 + Math.random() * 0.1); g.gain.setValueAtTime(vol * 0.05, t); g.gain.exponentialRampToValueAtTime(0.0005, t + 0.5); o.connect(g); g.connect(this.master); o.start(t); o.stop(t + 0.55); }
+  },
+  scrape(vol = 0.12) { this.noise(vol, 0.14, 3800, 2600, 3); },
   thud(vol = 0.5) {
     if (!this.on) return; const C = this.ctx, o = C.createOscillator(), g = C.createGain(), t = C.currentTime;
     o.frequency.setValueAtTime(120, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.25); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
@@ -278,13 +304,13 @@ const audio = {
 };
 
 // ============================================================ game state
-const player = { car: buildCar(HUE, 0.6), s: 0, lat: 0, x: 0, z: 0, h: 0, v: 0, yaw: 0, idx: S0, lap: 0, lapStart: 0, lastLap: null, best: store.get('apexgp.best', null), dist: 0, gear: 1, rpm: 4000, off: false, wheelA: 0, drsK: 0, finished: false, half: false };
+const player = { car: buildCar(HUE, 0.6), kx: 0, kz: 0, spin: 0, s: 0, lat: 0, x: 0, z: 0, h: 0, v: 0, yaw: 0, idx: S0, lap: 0, lapStart: 0, lastLap: null, best: store.get('apexgp.best', null), dist: 0, gear: 1, rpm: 4000, off: false, wheelA: 0, drsK: 0, finished: false, half: false };
 scene.add(player.car.root);
 const rivals = RIVAL_COL.map((c, i) => ({ car: buildCar(c, 0.5), name: RIVAL_NAMES[i], col: c, s: 0, lane: 0, laneT: 0, v: 0, skill: 0.93 + i * 0.022, lap: 0, dist: 0, wheelA: 0, finished: false, time: 0 }));
 rivals.forEach(r => scene.add(r.car.root));
 const ghost = { car: buildCar(HUE, 0.14), rec: [], best: store.get('apexgp.ghost', null) };
 scene.add(ghost.car.root);
-const state = { mode: 'menu', type: 'race', menu: 0, t: 0, raceT: 0, lights: 0, goAt: 0, msg: '', msgT: 0, mirror: store.get('apexgp.mirror', true), paused: false, results: null };
+const state = { mode: 'menu', type: 'race', menu: 0, t: 0, raceT: 0, lights: 0, goAt: 0, msg: '', msgT: 0, mirror: store.get('apexgp.mirror', true), paused: false, results: null, shake: 0, hitGlow: 0 };
 applyMirror();
 
 function applyMirror() { stage.style.transform = state.mirror ? 'scaleX(-1)' : 'none'; }
@@ -294,9 +320,10 @@ function resetRace(type) {
   state.type = type; state.mode = 'race'; state.raceT = 0; state.lights = 0; state.paused = false; state.results = null;
   state.goAt = 5 * 1.0 + 1.2 + 0.4 + Math.random() * 1.2;        // five lights a second apart, then a random hold
   const grid = type === 'race' ? -38 : -6;
-  Object.assign(player, { s: grid, v: 0, lap: 0, lapStart: 0, lastLap: null, dist: grid, gear: 1, rpm: 4000, off: false, finished: false, half: false, yaw: 0, drsK: 0, farT: 0 });
+  Object.assign(player, { s: grid, v: 0, lap: 0, lapStart: 0, lastLap: null, dist: grid, gear: 1, rpm: 4000, off: false, finished: false, half: false, yaw: 0, drsK: 0, farT: 0, kx: 0, kz: 0, spin: 0 });
+  state.shake = 0; state.hitGlow = 0; sparks.clear(); audio.unlock();
   placeOnTrack(player, grid, type === 'race' ? -3 : 0);
-  rivals.forEach((r, i) => { Object.assign(r, { s: -8 - i * 10, lane: i % 2 ? -3 : 3, laneT: i % 2 ? -3 : 3, v: 0, lap: 0, dist: -8 - i * 10, finished: false, time: 0 }); r.car.root.visible = type === 'race'; });
+  rivals.forEach((r, i) => { Object.assign(r, { s: -8 - i * 10, lane: i % 2 ? -3 : 3, laneT: i % 2 ? -3 : 3, v: 0, lap: 0, dist: -8 - i * 10, finished: false, time: 0, kl: 0 }); placeOnTrack(r, r.s, r.lane); r.car.root.visible = type === 'race'; });
   ghost.rec = []; ghost.car.root.visible = false;
   input.mouseSteer = 0; input.steer = 0;
   camSnap = true;
@@ -354,8 +381,9 @@ function stepPlayer(dt, canGo) {
   const L = 3.6, dmax = 0.32 / (1 + P.v / 30);
   let yaw = P.v / L * Math.tan(input.steer * dmax);
   const grip = P.off ? 9 : 47; if (Math.abs(yaw * P.v) > grip) yaw = Math.sign(yaw) * grip / Math.max(P.v, 1);
-  P.yaw = yaw; P.h += yaw * dt;
-  P.x += Math.cos(P.h) * P.v * dt; P.z += -Math.sin(P.h) * P.v * dt;
+  P.yaw = yaw; P.h += (yaw + P.spin) * dt;
+  P.x += (Math.cos(P.h) * P.v + P.kx) * dt; P.z += (-Math.sin(P.h) * P.v + P.kz) * dt;
+  const kd = Math.exp(-dt * 2.5); P.kx *= kd; P.kz *= kd; P.spin *= Math.exp(-dt * 4);
   // where on track
   const ni = nearestIdx(P.x, P.z, P.idx), p = TRACK.p[ni], n = TRACK.n[ni];
   const prog = wrap(ni - P.idx); const dIdx = prog > N / 2 ? prog - N : prog;
@@ -368,7 +396,7 @@ function stepPlayer(dt, canGo) {
   // far from the track (well past the kerb for a moment, or at the barrier): put the car back on the racing line
   P.farT = Math.abs(P.lat) > HW + 5 ? (P.farT || 0) + dt : 0;
   if (canGo && (P.farT > 1.2 || Math.abs(P.lat) >= LIM - 0.5)) {
-    placeOnTrack(P, P.s, 0); Object.assign(P, { v: 0, yaw: 0, lat: 0, off: false, farT: 0, drsK: 0 });
+    placeOnTrack(P, P.s, 0); Object.assign(P, { v: 0, yaw: 0, lat: 0, off: false, farT: 0, drsK: 0, kx: 0, kz: 0, spin: 0 });
     input.mouseSteer = 0; input.steer = 0; camSnap = true;
     flash('TRACK RESET', 1.2); audio.thud(0.4);
   }
@@ -377,7 +405,7 @@ function stepPlayer(dt, canGo) {
 }
 function stepRivals(dt, canGo) {
   for (const r of rivals) {
-    if (!canGo || state.type !== 'race') { r.v = 0; continue; }
+    if (!canGo || state.type !== 'race') { r.v = 0; r.kl = 0; placeOnTrack(r, r.s, r.lane); continue; }
     const i = wrap(Math.round(S0 + r.s / TRACK.ds)), ahead = wrap(i + Math.round(25 / TRACK.ds));
     let vt = Math.min(TRACK.vmax[i], TRACK.vmax[ahead]) * r.skill * (r.finished ? 0.6 : 1);
     // keep a gap to cars ahead in the same lane; change lane to pass
@@ -388,23 +416,89 @@ function stepRivals(dt, canGo) {
     }
     r.v += THREE.MathUtils.clamp(vt - r.v, -26 * dt, 9.5 * dt);
     r.s += r.v * dt;
+    r.lane += (r.kl || 0) * dt; r.kl = (r.kl || 0) * Math.exp(-dt * 3); r.lane = THREE.MathUtils.clamp(r.lane, -HW + 1.2, HW - 1.2);
     r.lane += (r.laneT - r.lane) * (1 - Math.exp(-dt * 1.2)); if (Math.abs(r.laneT - r.lane) < 0.05) r.lane = r.laneT;
     placeOnTrack(r, r.s, r.lane);
   }
 }
-function collide() {
+// Car-to-car contact: a real impulse between two bodies (no speed cap, no per-frame drag).
+// The player's car counts as heavier so a nudge from a rival doesn't rob you; rivals get shoved and recover.
+const M_P = 2, M_R = 1, REST = 0.35;
+function collide(dt) {
   if (state.type !== 'race') return;
   const P = player;
   for (const r of rivals) {
     const dx = P.x - r.x, dz = P.z - r.z, c = Math.cos(r.h), s = Math.sin(r.h);
-    const lx = dx * c - dz * s, lz = dx * s + dz * c;     // player in the rival's frame (x forward)
-    if (Math.abs(lx) < 5.4 && Math.abs(lz) < 2.0) {
-      if (Math.abs(lx) / 5.4 > Math.abs(lz) / 2.0) { const pen = 5.4 - Math.abs(lx); P.x += Math.sign(lx) * c * pen; P.z -= Math.sign(lx) * s * pen; if (lx < 0) { P.v = Math.min(P.v, r.v * 0.9); } else r.v = Math.min(r.v, P.v * 0.9); }
-      else { const pen = 2.0 - Math.abs(lz); P.x += Math.sign(lz) * s * pen; P.z += Math.sign(lz) * c * pen; P.v *= 0.97; }
-      if (state.t - (collide.last || 0) > 0.4) { audio.thud(0.4); collide.last = state.t; }
+    const lx = dx * c - dz * s, lz = dx * s + dz * c;     // player in the rival's frame (lx forward, lz to its right)
+    if (!(Math.abs(lx) < 5.4 && Math.abs(lz) < 2.0)) continue;
+    const endOn = Math.abs(lx) / 5.4 > Math.abs(lz) / 2.0;
+    // contact normal (world), pointing from the rival to the player
+    const nx = endOn ? Math.sign(lx) * c : Math.sign(lz) * s, nz = endOn ? -Math.sign(lx) * s : Math.sign(lz) * c;
+    const pen = endOn ? 5.4 - Math.abs(lx) : 2.0 - Math.abs(lz);
+    // separate (split by mass)
+    const kp = M_R / (M_P + M_R), kr = M_P / (M_P + M_R);
+    P.x += nx * pen * kp; P.z += nz * pen * kp;
+    if (endOn) r.s -= Math.sign(lx) * pen * kr; else r.lane += Math.sign(lz) * pen * kr;   // rival lane axis = −(its right)
+    // velocities (world)
+    const pvx = Math.cos(P.h) * P.v + P.kx, pvz = -Math.sin(P.h) * P.v + P.kz;
+    const rvx = c * r.v - s * (r.kl || 0), rvz = -s * r.v - c * (r.kl || 0);
+    const vrel = (pvx - rvx) * nx + (pvz - rvz) * nz;
+    if (vrel < 0) {
+      const j = -(1 + REST) * vrel / (1 / M_P + 1 / M_R);
+      // player: forward part of the impulse changes speed, the sideways part becomes a slide
+      const dvx = nx * j / M_P, dvz = nz * j / M_P, fx = Math.cos(P.h), fz = -Math.sin(P.h), along = dvx * fx + dvz * fz;
+      P.v = Math.max(0, P.v + along); P.kx += dvx - along * fx; P.kz += dvz - along * fz;
+      // rival: along its heading → speed, across → lane velocity
+      const rx = -nx * j / M_R, rz = -nz * j / M_R;
+      r.v = Math.max(0, r.v + (rx * c - rz * s)); r.kl = (r.kl || 0) - (rx * s + rz * c);
+      const hit = Math.min(1, -vrel / 14);
+      if (-vrel > 9) P.spin += (Math.random() < 0.5 ? -1 : 1) * (0.6 + 1.2 * hit);   // hard hit: the car snaps sideways
+      crash(P.x - nx * pen * 0.5, P.z - nz * pen * 0.5, nx, nz, -vrel, endOn);
+    } else if (Math.abs(P.v - r.v) > 2 && Math.random() < dt * 30) {
+      sparks.emit(P.x - nx * 1.0, P.z - nz * 1.0, nx, nz, 2, 6);                    // scraping along
+      if (state.t - (collide.scrape || 0) > 0.12) { audio.scrape(0.12); collide.scrape = state.t; }
     }
   }
 }
+function crash(x, z, nx, nz, speed, endOn) {
+  const k = Math.min(1, speed / 14);
+  sparks.emit(x, z, nx, nz, Math.round(10 + 50 * k), 6 + 16 * k);
+  sparks.emit(x, z, -nx, -nz, Math.round(6 + 24 * k), 5 + 10 * k);
+  state.shake = Math.max(state.shake, 0.25 + 0.75 * k);
+  state.hitGlow = Math.max(state.hitGlow, 0.4 + 0.8 * k);
+  audio.crash(0.25 + 0.55 * k);
+  if (speed > 9) flash(endOn ? 'CONTACT' : 'SIDE CONTACT', 0.9);
+}
+// sparks: short bright streaks (additive lines read well on the glass)
+const sparks = (() => {
+  const MAX = 220, pos = new Float32Array(MAX * 6), col = new Float32Array(MAX * 6), P = [];
+  for (let i = 0; i < MAX; i++) P.push({ x: 0, y: -50, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 1 });
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const mesh = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+  mesh.frustumCulled = false; scene.add(mesh);
+  let next = 0;
+  return {
+    emit(x, z, nx, nz, n, sp) {
+      for (let i = 0; i < n; i++) {
+        const p = P[next]; next = (next + 1) % MAX;
+        const a = (Math.random() - 0.5) * 2.2, ca = Math.cos(a), sa = Math.sin(a), v = sp * (0.4 + Math.random() * 0.8);
+        Object.assign(p, { x, y: 0.3 + Math.random() * 0.6, z, vx: (nx * ca - nz * sa) * v + Math.cos(player.h) * player.v * 0.6, vy: 2 + Math.random() * 5, vz: (nz * ca + nx * sa) * v - Math.sin(player.h) * player.v * 0.6, life: 0, max: 0.25 + Math.random() * 0.45 });
+      }
+    },
+    step(dt) {
+      for (let i = 0; i < MAX; i++) {
+        const p = P[i], o = i * 6;
+        if (p.life >= p.max) { pos.fill(0, o, o + 6); pos[o + 1] = pos[o + 4] = -50; continue; }
+        p.life += dt; p.vy -= 18 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; if (p.y < 0.02) { p.y = 0.02; p.vy *= -0.35; p.vx *= 0.7; p.vz *= 0.7; }
+        const t = 0.035, f = Math.max(0, 1 - p.life / p.max);
+        pos[o] = p.x; pos[o + 1] = p.y; pos[o + 2] = p.z; pos[o + 3] = p.x - p.vx * t; pos[o + 4] = p.y - p.vy * t; pos[o + 5] = p.z - p.vz * t;
+        col[o] = f; col[o + 1] = 0.75 * f; col[o + 2] = 0.45 * f * f; col[o + 3] = 0.6 * f; col[o + 4] = 0.35 * f; col[o + 5] = 0.1 * f;
+      }
+      g.attributes.position.needsUpdate = true; g.attributes.color.needsUpdate = true;
+    },
+    clear() { for (const p of P) p.life = p.max = 0; },
+  };
+})();
 function lapLogic() {
   // P.lap = line crossings so far. Cars start behind the line, so crossing #1 starts lap 1; crossing LAPS+1 is the flag.
   const P = player, L = TRACK.len;
@@ -455,6 +549,7 @@ function updateCamera(dt) {
   if (tp) { const k = camSnap ? 1 : 1 - Math.exp(-dt * 3); camSnap = false; camPos.lerp(tp, k); camLook.lerp(tl, k); }
   camera.position.copy(camPos);
   if (P.v > 70 && state.mode === 'race') camera.position.y += (Math.random() - 0.5) * 0.03 * (P.v - 70) / 25;   // road buzz
+  if (state.shake > 0.01) { const a = state.shake * 0.35; camera.position.x += (Math.random() - 0.5) * a; camera.position.y += (Math.random() - 0.5) * a; camera.position.z += (Math.random() - 0.5) * a; }
   camera.lookAt(camLook);
   camera.fov = 56 + Math.min(12, P.v / 95 * 12) + P.drsK * 2; camera.updateProjectionMatrix();
 }
@@ -536,6 +631,7 @@ function drawHUD(dt) {
       text('ENTER  RACE AGAIN     ESC  MENU', R / 2, H * 0.3 + X(250), X(20), cyan(0.75), 400, F.mono, 'center', X(3));
     }
   }
+  if (!audio.running) text('PRESS ANY KEY OR CLICK FOR SOUND', R / 2, H - X(110), X(20), acc(0.55 + 0.35 * Math.sin(state.t * 4)), 500, F.mono, 'center', X(3));
   hud.restore();
   // edge feather: nothing bright touches the frame edge (it would outline the screen in the glass)
   const fe = X(70), side = (x0, y0, x1, y1, rx, ry, rw, rh) => { const g = hud.createLinearGradient(x0, y0, x1, y1); g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(1, 'rgba(0,0,0,0)'); hud.fillStyle = g; hud.fillRect(rx, ry, rw, rh); };
@@ -583,11 +679,13 @@ function frame(now) {
     if (lit > state.lights && state.raceT < state.goAt) { state.lights = lit; audio.beep(660, 0.3, 0.22); }
     if (state.raceT >= state.goAt && state.lights < 6) { state.lights = 6; audio.beep(1320, 0.5, 0.3, 'triangle'); }
     const canGo = state.raceT >= state.goAt;
-    stepPlayer(dt, canGo); stepRivals(dt, canGo); collide(); if (canGo) lapLogic(); ghostStep(dt);
+    stepPlayer(dt, canGo); stepRivals(dt, canGo); collide(dt); if (canGo) lapLogic(); ghostStep(dt);
     for (let i = 0; i < 5; i++) lightDiscs[i].material.opacity = (i < Math.min(5, Math.floor(state.raceT)) && state.raceT < state.goAt) ? 1 : 0;
   } else if (state.mode === 'race' && state.paused) { /* frozen */ }
   else { readInput(dt); if (state.mode === 'menu') { placeOnTrack(player, -6, 0); player.v = 0; ghost.car.root.visible = false; rivals.forEach(r => { r.car.root.visible = true; placeOnTrack(r, -18 - rivals.indexOf(r) * 10, rivals.indexOf(r) % 2 ? -3 : 3); }); } }
   if (state.msgT > 0) state.msgT -= dt;
+  if (!state.paused) { sparks.step(dt); state.shake *= Math.exp(-dt * 5); state.hitGlow *= Math.exp(-dt * 4); }
+  compMat.uniforms.k.value = 0.5 + state.hitGlow * 0.6;
   syncCar(player, player.car, dt, input.steer, player.drsK);
   rivals.forEach(r => syncCar(r, r.car, dt, 0, 0));
   updateCamera(dt);
