@@ -294,7 +294,7 @@ function resetRace(type) {
   state.type = type; state.mode = 'race'; state.raceT = 0; state.lights = 0; state.paused = false; state.results = null;
   state.goAt = 5 * 1.0 + 1.2 + 0.4 + Math.random() * 1.2;        // five lights a second apart, then a random hold
   const grid = type === 'race' ? -38 : -6;
-  Object.assign(player, { s: grid, v: 0, lap: 0, lapStart: 0, lastLap: null, dist: grid, gear: 1, rpm: 4000, off: false, finished: false, half: false, yaw: 0, drsK: 0 });
+  Object.assign(player, { s: grid, v: 0, lap: 0, lapStart: 0, lastLap: null, dist: grid, gear: 1, rpm: 4000, off: false, finished: false, half: false, yaw: 0, drsK: 0, farT: 0 });
   placeOnTrack(player, grid, type === 'race' ? -3 : 0);
   rivals.forEach((r, i) => { Object.assign(r, { s: -8 - i * 10, lane: i % 2 ? -3 : 3, laneT: i % 2 ? -3 : 3, v: 0, lap: 0, dist: -8 - i * 10, finished: false, time: 0 }); r.car.root.visible = type === 'race'; });
   ghost.rec = []; ghost.car.root.visible = false;
@@ -365,6 +365,13 @@ function stepPlayer(dt, canGo) {
   if (P.off && !wasOff) audio.thud(0.25);
   // invisible barrier well outside the track: slide back
   const LIM = HW + 16; if (Math.abs(P.lat) > LIM) { const push = P.lat - Math.sign(P.lat) * LIM; P.x -= n.x * push; P.z -= n.z * push; P.v *= 0.6; audio.thud(0.5); }
+  // far from the track (well past the kerb for a moment, or at the barrier): put the car back on the racing line
+  P.farT = Math.abs(P.lat) > HW + 5 ? (P.farT || 0) + dt : 0;
+  if (canGo && (P.farT > 1.2 || Math.abs(P.lat) >= LIM - 0.5)) {
+    placeOnTrack(P, P.s, 0); Object.assign(P, { v: 0, yaw: 0, lat: 0, off: false, farT: 0, drsK: 0 });
+    input.mouseSteer = 0; input.steer = 0; camSnap = true;
+    flash('TRACK RESET', 1.2); audio.thud(0.4);
+  }
   const g = gearRpm(P.v); if (g.g > P.gear) audio.shiftCut(); P.gear = g.g; P.rpm = canGo || input.thr === 0 ? g.rpm : 4000 + input.thr * 6500;
   if (!canGo) P.rpm = 4000 + input.thr * 7000 + (input.thr > 0.9 ? Math.sin(state.t * 90) * 300 : 0);   // launch revs on the grid
 }
