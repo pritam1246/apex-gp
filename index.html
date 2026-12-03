@@ -26,14 +26,15 @@ const CAR = {"name":"APEX // 01","units":"m","up":"y","parts":[{"id":"chassis","
 <script>
 "use strict";
 document.fonts.load('300 40px Rajdhani').finally(() => {
-// APEX GP — a holographic open-wheel racing game for a single-glass Pepper's ghost box.
+// APEX GP — a realistic night-race open-wheel game (black sky, made to work in a Pepper's ghost hologram box too) for a single-glass Pepper's ghost box.
 // Bundled by build.mjs into one offline HTML file: THREE and CAR (the wireframe model) are provided as globals there.
 // The whole stage is mirrored (M toggles) because the glass flips left↔right; the right 12 % of the authored frame is kept clear.
 /* global THREE, CAR */
 
 // ============================================================ config
 const HUE = 0x38e8ff, ACC = '#ff7a1a';
-const RIVAL_COL = [0xb08cff, 0x6dffb8, 0xa9c4ff];
+const RIVAL_COL = [0xc8101e, 0x0b7a4b, 0xb9bec6];   // red, racing green, silver
+const PLAYER_COL = 0x0a8fd6;                     // your car: electric blue
 const RIVAL_NAMES = ['VEGA', 'ORION', 'LYRA'];
 const LAPS = 3, HW = 7.5;                        // race laps, track half-width (m)
 const GEARS = [0, 92, 132, 170, 208, 244, 278, 312, 345];
@@ -81,9 +82,11 @@ const stage = document.getElementById('stage');
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.setClearColor(0x000000, 1);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
 stage.appendChild(renderer.domElement);
 const hudCv = document.createElement('canvas'); stage.appendChild(hudCv); const hud = hudCv.getContext('2d');
-const scene = new THREE.Scene(); scene.fog = new THREE.Fog(0x000000, 60, 520);
+const scene = new THREE.Scene(); scene.fog = new THREE.Fog(0x000000, 140, 620);
 const camera = new THREE.PerspectiveCamera(62, 16 / 9, 0.5, 900);
 
 const lineMat = (color, opacity = 1) => new THREE.LineBasicMaterial({ color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, fog: true });
@@ -93,8 +96,8 @@ const fsPass = mat => { const s = new THREE.Scene(); s.add(new THREE.Mesh(fsGeo,
 const VS = 'varying vec2 vUv; void main(){ vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }';
 const blurMat = new THREE.ShaderMaterial({ uniforms: { tex: { value: null }, dir: { value: new THREE.Vector2() } }, vertexShader: VS, depthTest: false,
   fragmentShader: 'uniform sampler2D tex; uniform vec2 dir; varying vec2 vUv; void main(){ vec4 c = texture2D(tex, vUv) * 0.227; c += (texture2D(tex, vUv + dir * 1.385) + texture2D(tex, vUv - dir * 1.385)) * 0.316; c += (texture2D(tex, vUv + dir * 3.231) + texture2D(tex, vUv - dir * 3.231)) * 0.070; gl_FragColor = c; }' });
-const compMat = new THREE.ShaderMaterial({ uniforms: { a: { value: null }, b1: { value: null }, b2: { value: null }, k: { value: 0.5 } }, vertexShader: VS, depthTest: false,
-  fragmentShader: 'uniform sampler2D a, b1, b2; uniform float k; varying vec2 vUv; void main(){ vec3 c = texture2D(a, vUv).rgb + (texture2D(b1, vUv).rgb * 0.9 + texture2D(b2, vUv).rgb * 0.8) * k; gl_FragColor = vec4(c, 1.0);\n#include <colorspace_fragment>\n}' });
+const compMat = new THREE.ShaderMaterial({ uniforms: { a: { value: null }, b1: { value: null }, b2: { value: null }, k: { value: 0.22 } }, vertexShader: VS, depthTest: false,
+  fragmentShader: 'uniform sampler2D a, b1, b2; uniform float k; varying vec2 vUv; void main(){ vec3 c = texture2D(a, vUv).rgb + (texture2D(b1, vUv).rgb * 0.9 + texture2D(b2, vUv).rgb * 0.8) * k; gl_FragColor = vec4(c, 1.0);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}' });
 const copyMat = new THREE.ShaderMaterial({ uniforms: { tex: { value: null } }, vertexShader: VS, depthTest: false, fragmentShader: 'uniform sampler2D tex; varying vec2 vUv; void main(){ gl_FragColor = texture2D(tex, vUv); }' });
 const blurScene = fsPass(blurMat), compScene = fsPass(compMat), copyScene = fsPass(copyMat);
 let RT = null;
@@ -129,70 +132,165 @@ function resize() {
 }
 addEventListener('resize', resize);
 
-// ============================================================ track geometry (lines only: black is the invisible part of the glass)
-function addLines(pts, color, opacity) {
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-  const L = new THREE.LineSegments(g, lineMat(color, opacity)); scene.add(L); return L;
+// ============================================================ the circuit (night race under floodlights: sky stays black for the glass)
+const canvasTex = (w, h, draw, rep = [1, 1]) => {
+  const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep[0], rep[1]); t.anisotropy = 8; return t;
+};
+const speckle = (g, w, h, base, n, spread) => { g.fillStyle = base; g.fillRect(0, 0, w, h); for (let i = 0; i < n; i++) { const v = (Math.random() - 0.5) * spread; g.fillStyle = `rgba(${v > 0 ? 255 : 0},${v > 0 ? 255 : 0},${v > 0 ? 255 : 0},${Math.abs(v)})`; g.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 2, 1 + Math.random() * 2); } };
+// a strip that follows the track between lateral offsets a..b at height y; col(i, side) → [r,g,b] for vertex colours
+function strip(a, b, y, mat, o = {}) {
+  const pos = [], uv = [], col = [], idx = [], step = o.step || 1, len = TRACK.ds * step;
+  for (let i = 0, k = 0; i <= N; i += step, k++) {
+    const p = TRACK.p[wrap(i)], n = TRACK.n[wrap(i)];
+    for (const [off, u] of [[a, 0], [b, 1]]) { pos.push(p.x + n.x * off, y + (o.h && u ? o.h : 0), p.z + n.z * off); uv.push(u * (o.uScale || 1), k * len / (o.vLen || 10)); if (o.col) col.push(...o.col(i, u)); }
+    if (i + step <= N) { const j = k * 2; idx.push(j, j + 2, j + 1, j + 1, j + 2, j + 3); }
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  if (o.col) g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(idx); g.computeVertexNormals();
+  const m = new THREE.Mesh(g, mat); m.receiveShadow = true; scene.add(m); return m;
 }
+const decal = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide, ...extra });
 {
-  const edge = [], outer = [], ribs = [], dash = [], kerb = [], pyl = [];
-  const P = (i, off, y = 0.02) => { const p = TRACK.p[wrap(i)], n = TRACK.n[wrap(i)]; return [p.x + n.x * off, y, p.z + n.z * off]; };
-  const ribEvery = Math.round(12 / TRACK.ds), dashEvery = Math.round(14 / TRACK.ds);
-  for (let i = 0; i < N; i++) {
-    for (const s of [-1, 1]) { edge.push(...P(i, HW * s), ...P(i + 1, HW * s)); outer.push(...P(i, (HW + 4) * s), ...P(i + 1, (HW + 4) * s)); }
-    if (i % ribEvery === 0) ribs.push(...P(i, -HW), ...P(i, HW));
-    if (i % dashEvery < dashEvery * 0.35) dash.push(...P(i, 0), ...P(i + 1, 0));
-    const k = TRACK.k[i];
-    if (Math.abs(k) > 1 / 220 && Math.floor(i * TRACK.ds / 3) % 2 === 0) {   // kerbs on corners, both sides
-      for (const s of [-1, 1]) { kerb.push(...P(i, HW * s, 0.05), ...P(i + 1, HW * s, 0.05), ...P(i, (HW + 1) * s, 0.05), ...P(i + 1, (HW + 1) * s, 0.05), ...P(i, HW * s, 0.05), ...P(i, (HW + 1) * s, 0.05)); }
-    }
-    if (i % Math.round(70 / TRACK.ds) === 0) {   // light pylons outside the track
-      const s = (i / Math.round(70 / TRACK.ds)) % 2 ? 1 : -1, b = P(i, (HW + 14) * s, 0), t = P(i, (HW + 14) * s, 9);
-      pyl.push(...b, ...t);
-      for (let a = 0; a < 12; a++) { const a0 = a / 12 * Math.PI * 2, a1 = (a + 1) / 12 * Math.PI * 2; pyl.push(t[0] + Math.cos(a0) * 1.2, 9, t[2] + Math.sin(a0) * 1.2, t[0] + Math.cos(a1) * 1.2, 9, t[2] + Math.sin(a1) * 1.2); }
+  // asphalt, painted edge lines, kerbs on corners, grass run-off, a barrier wall
+  const asphalt = canvasTex(512, 512, (g, w, h) => { speckle(g, w, h, '#4a4b4f', 26000, 0.35); g.fillStyle = 'rgba(0,0,0,0.10)'; g.fillRect(w * 0.3, 0, w * 0.4, h); }, [1, 1]);
+  strip(-HW - 0.6, HW + 0.6, 0, new THREE.MeshStandardMaterial({ map: asphalt, roughness: 0.88, metalness: 0, side: THREE.DoubleSide }), { vLen: 16, uScale: 1 });
+  for (const s of [-1, 1]) strip(s * (HW - 0.45), s * (HW - 0.15), 0.004, decal(0xf2f2f2, { roughness: 0.5 }));
+  const isKerb = i => Math.abs(TRACK.k[wrap(i)]) > 1 / 220;
+  const kerbCol = (i, u) => (Math.floor(i * TRACK.ds / 2.2) % 2 ? [0.85, 0.06, 0.05] : [0.92, 0.92, 0.92]);
+  for (const s of [-1, 1]) {
+    // kerbs: built per corner run so straights get none
+    let run = null; const runs = [];
+    for (let i = 0; i <= N; i++) { if (isKerb(i)) { if (!run) run = [i, i]; run[1] = i; } else if (run) { runs.push(run); run = null; } } if (run) runs.push(run);
+    for (const [r0, r1] of runs) {
+      const pos = [], col = [], idx = [];
+      for (let i = r0, k = 0; i <= r1 + 1; i++, k++) { const p = TRACK.p[wrap(i)], n = TRACK.n[wrap(i)], c = kerbCol(i);
+        for (const [off, y] of [[HW - 0.1, 0.01], [HW + 0.6, 0.07], [HW + 1.3, 0.01]]) { pos.push(p.x + n.x * off * s, y, p.z + n.z * off * s); col.push(...c); }
+        if (i <= r1) { const j = k * 3; idx.push(j, j + 3, j + 1, j + 1, j + 3, j + 4, j + 1, j + 4, j + 2, j + 2, j + 4, j + 5); } }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx); g.computeVertexNormals();
+      const m = new THREE.Mesh(g, decal(0xffffff, { vertexColors: true, roughness: 0.55 })); m.receiveShadow = true; scene.add(m);
     }
   }
-  addLines(edge, HUE, 0.95); addLines(outer, HUE, 0.22); addLines(ribs, HUE, 0.16); addLines(dash, HUE, 0.35); addLines(kerb, 0xffffff, 0.5); addLines(pyl, HUE, 0.35);
-  // start / finish: chequer line + gantry
-  const sf = [], p = TRACK.p[S0], n = TRACK.n[S0], t = TRACK.t[S0];
-  for (let k = 0; k <= 10; k++) { const o = -HW + k * HW / 5; sf.push(p.x + n.x * o, 0.03, p.z + n.z * o, p.x + n.x * o + t.x * 1.5, 0.03, p.z + n.z * o + t.z * 1.5); }
-  sf.push(p.x - n.x * HW, 0.03, p.z - n.z * HW, p.x + n.x * HW, 0.03, p.z + n.z * HW, p.x - n.x * HW + t.x * 1.5, 0.03, p.z - n.z * HW + t.z * 1.5, p.x + n.x * HW + t.x * 1.5, 0.03, p.z + n.z * HW + t.z * 1.5);
-  for (const s of [-1, 1]) sf.push(p.x + n.x * (HW + 2) * s, 0, p.z + n.z * (HW + 2) * s, p.x + n.x * (HW + 2) * s, 7.5, p.z + n.z * (HW + 2) * s);
-  sf.push(p.x - n.x * (HW + 2), 7.5, p.z - n.z * (HW + 2), p.x + n.x * (HW + 2), 7.5, p.z + n.z * (HW + 2), p.x - n.x * (HW + 2), 6.2, p.z - n.z * (HW + 2), p.x + n.x * (HW + 2), 6.2, p.z + n.z * (HW + 2));
-  addLines(sf, 0xffffff, 0.75);
-  // floor grid far below the track gives depth without lighting the glass
-  const grid = []; for (let x = -400; x <= 700; x += 50) grid.push(x, -2, -300, x, -2, 900); for (let z = -300; z <= 900; z += 50) grid.push(-400, -2, z, 700, -2, z);
-  addLines(grid, HUE, 0.05);
+  // grass beyond the track (one big plane; fog takes it to black in the distance)
+  const grass = canvasTex(256, 256, (g, w, h) => speckle(g, w, h, '#24401f', 14000, 0.4), [260, 260]);
+  const gp = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), new THREE.MeshStandardMaterial({ map: grass, roughness: 1 }));
+  gp.rotation.x = -Math.PI / 2; gp.position.set(120, -0.03, 300); gp.receiveShadow = true; scene.add(gp);
+  // run-off: a band of gravel-coloured asphalt just outside the kerbs
+  const runoff = canvasTex(256, 256, (g, w, h) => speckle(g, w, h, '#5a5650', 16000, 0.45), [1, 1]);
+  for (const s of [-1, 1]) strip(s * (HW + 0.6), s * (HW + 6), -0.012, new THREE.MeshStandardMaterial({ map: runoff, roughness: 0.95, side: THREE.DoubleSide }), { vLen: 8, uScale: 2 });
+  // barrier: concrete wall with sponsor-style stripes, just inside the reset limit
+  const wallTex = canvasTex(512, 64, (g, w, h) => { g.fillStyle = '#d9dcdf'; g.fillRect(0, 0, w, h); g.fillStyle = '#1b3fa8'; g.fillRect(0, h * 0.55, w, h * 0.3); for (let x = 0; x < w; x += 128) { g.fillStyle = '#c81e1e'; g.fillRect(x, h * 0.1, 56, h * 0.35); } }, [1, 1]);
+  for (const s of [-1, 1]) strip(s * (HW + 16.6), s * (HW + 16.6), 0, new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.8, side: THREE.DoubleSide }), { h: 1.1, step: 2, vLen: 24 });
 }
-// gantry lights (5 discs) for the start sequence
+// floodlight towers (instanced): grey poles, glowing lamp banks facing the track
+{
+  const every = Math.round(80 / TRACK.ds), list = [];
+  for (let i = 0; i < N; i += every) { const s = (i / every) % 2 ? 1 : -1, p = TRACK.p[i], n = TRACK.n[i]; list.push({ x: p.x + n.x * (HW + 20) * s, z: p.z + n.z * (HW + 20) * s, face: Math.atan2(-n.x * s, -n.z * s) }); }
+  const pole = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.35, 18, 10), new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.5, metalness: 0.7 }), list.length);
+  const head = new THREE.InstancedMesh(new THREE.BoxGeometry(4.2, 1.6, 0.5), new THREE.MeshStandardMaterial({ color: 0x222428, roughness: 0.6, metalness: 0.4 }), list.length);
+  const lamp = new THREE.InstancedMesh(new THREE.PlaneGeometry(3.9, 1.35), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 1.55, 1.4) }), list.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+  list.forEach((L, k) => {
+    pole.setMatrixAt(k, m.makeTranslation(L.x, 9, L.z));
+    q.setFromEuler(e.set(-0.35, L.face, 0, 'YXZ')); m.compose(new THREE.Vector3(L.x, 18.4, L.z), q, new THREE.Vector3(1, 1, 1)); head.setMatrixAt(k, m);
+    const off = new THREE.Vector3(0, 0, 0.27).applyQuaternion(q); m.compose(new THREE.Vector3(L.x + off.x, 18.4 + off.y, L.z + off.z), q, new THREE.Vector3(1, 1, 1)); lamp.setMatrixAt(k, m);
+  });
+  pole.castShadow = false; scene.add(pole, head, lamp);
+}
+// start / finish: chequered line, grid boxes, gantry, grandstand
 const lightDiscs = [];
 {
-  const p = TRACK.p[S0], n = TRACK.n[S0];
+  const p = TRACK.p[S0], n = TRACK.n[S0], t = TRACK.t[S0], yaw = Math.atan2(-t.z, t.x);
+  const cheq = canvasTex(256, 32, (g, w, h) => { for (let x = 0; x < 16; x++) for (let y = 0; y < 2; y++) { g.fillStyle = (x + y) % 2 ? '#111' : '#f4f4f4'; g.fillRect(x * 16, y * 16, 16, 16); } });
+  const sf = new THREE.Mesh(new THREE.PlaneGeometry(2 * HW, 1.6), decal(0xffffff, { map: cheq, roughness: 0.5 }));
+  sf.rotation.set(-Math.PI / 2, 0, yaw + Math.PI / 2, 'YXZ'); sf.rotation.set(-Math.PI / 2, 0, 0); sf.rotateOnWorldAxis(new THREE.Vector3(0, 1, 0), yaw + Math.PI / 2); sf.position.set(p.x, 0.006, p.z); scene.add(sf);
+  // grid slots (white brackets)
+  const gm = decal(0xf2f2f2, { roughness: 0.5 });
+  for (let k = 0; k < 6; k++) { const T = trackAt(-8 - k * 10 + 2.6), side = k % 2 ? -3 : 3;
+    const bar = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 0.25), gm); bar.rotation.set(-Math.PI / 2, 0, 0); bar.rotateOnWorldAxis(new THREE.Vector3(0, 1, 0), Math.atan2(-T.t.z, T.t.x) + Math.PI / 2);
+    bar.position.set(T.p.x + T.n.x * side, 0.006, T.p.z + T.n.z * side); scene.add(bar); }
+  // gantry over the line
+  const steel = new THREE.MeshStandardMaterial({ color: 0x2b2e33, roughness: 0.45, metalness: 0.8 });
+  const g = new THREE.Group(); g.position.set(p.x, 0, p.z); g.rotation.y = yaw; scene.add(g);
+  for (const s of [-1, 1]) { const leg = new THREE.Mesh(new THREE.BoxGeometry(0.5, 7.6, 0.5), steel); leg.position.set(0, 3.8, (HW + 2) * s); leg.castShadow = true; g.add(leg); }
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.4, 2 * HW + 4.5), steel); beam.position.set(0, 6.9, 0); beam.castShadow = true; g.add(beam);
   for (let i = 0; i < 5; i++) {
-    const o = (i - 2) * 1.8, m = new THREE.Mesh(new THREE.CircleGeometry(0.55, 24), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
-    m.position.set(p.x + n.x * o, 6.85, p.z + n.z * o); m.lookAt(m.position.clone().sub(TRACK.t[S0])); scene.add(m); lightDiscs.push(m);
-    const rp = []; for (let a = 0; a < 24; a++) rp.push(Math.cos(a / 24 * Math.PI * 2) * 0.62, Math.sin(a / 24 * Math.PI * 2) * 0.62, 0);
-    const ring = new THREE.LineLoop(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)), lineMat(HUE, 0.7));
-    ring.position.copy(m.position); ring.quaternion.copy(m.quaternion); scene.add(ring);
+    const housing = new THREE.Mesh(new THREE.BoxGeometry(0.35, 1.25, 1.25), new THREE.MeshStandardMaterial({ color: 0x0b0b0c, roughness: 0.4 })); housing.position.set(-0.45, 6.9, (i - 2) * 1.8); g.add(housing);
+    const lamp = new THREE.Mesh(new THREE.CircleGeometry(0.42, 24), new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.08, 0.05), transparent: true, opacity: 0 }));
+    lamp.position.set(-0.64, 6.9, (i - 2) * 1.8); lamp.rotation.y = -Math.PI / 2; g.add(lamp); lightDiscs.push(lamp);
   }
+  // grandstand along the main straight (outside the wall), stepped and lit
+  const stand = new THREE.Group(), side = -1, T0 = trackAt(-40); stand.position.set(T0.p.x + T0.n.x * (HW + 24) * side, 0, T0.p.z + T0.n.z * (HW + 24) * side); stand.rotation.y = Math.atan2(-T0.t.z, T0.t.x); scene.add(stand);
+  const conc = new THREE.MeshStandardMaterial({ color: 0x6e7278, roughness: 0.9 }), seats = new THREE.MeshStandardMaterial({ color: 0x1d4fb8, roughness: 0.7 });
+  for (let r = 0; r < 8; r++) { const b = new THREE.Mesh(new THREE.BoxGeometry(110, 0.9, 1.6), r % 2 ? seats : conc); b.position.set(30, 0.45 + r * 0.9, (1.6 * r + 0.8) * -side); b.scale.y = 1 + r * 2; b.position.y = (0.9 * (1 + r * 2)) / 2; stand.add(b); }
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(112, 0.4, 16), steel); roof.position.set(30, 17, 8 * -side); stand.add(roof);
+  const roofLights = new THREE.Mesh(new THREE.PlaneGeometry(108, 0.6), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 1.35, 1.2), side: THREE.DoubleSide })); roofLights.rotation.x = Math.PI / 2; roofLights.position.set(30, 16.78, 2 * -side); stand.add(roofLights);
+}
+// lighting: high floodlight key (casts the car's shadow), cool sky fill, an environment for reflections on the paint
+const sun = new THREE.DirectionalLight(0xfff1dc, 2.6); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -22, right: 22, top: 22, bottom: -22, near: 1, far: 120 }); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03;
+scene.add(sun, sun.target);
+scene.add(new THREE.HemisphereLight(0x8090b0, 0x1a2414, 0.9));
+{
+  const env = new THREE.Scene(), pm = new THREE.PMREMGenerator(renderer);
+  env.add(new THREE.Mesh(new THREE.SphereGeometry(50, 16, 8), new THREE.MeshBasicMaterial({ color: 0x07090d, side: THREE.BackSide })));
+  for (let k = 0; k < 10; k++) { const a = k / 10 * Math.PI * 2, L = new THREE.Mesh(new THREE.PlaneGeometry(14, 4), new THREE.MeshBasicMaterial({ color: new THREE.Color(6, 5.8, 5.2), side: THREE.DoubleSide })); L.position.set(Math.cos(a) * 30, 14 + (k % 2) * 6, Math.sin(a) * 30); L.lookAt(0, 0, 0); env.add(L); }
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(100, 100), new THREE.MeshBasicMaterial({ color: 0x15161a })); ground.rotation.x = -Math.PI / 2; ground.position.y = -1; env.add(ground);
+  scene.environment = pm.fromScene(env, 0.02).texture; pm.dispose();
 }
 
-// ============================================================ the car (wireframe from the film's model; x forward, y up, z left)
-function buildCar(color, opacity = 1) {
-  const root = new THREE.Group(), mat = lineMat(color, opacity), wheels = [], front = []; let drs = null;
+// ============================================================ the car (solid, painted; built from the film model's faces; x forward, y up, z left)
+const MAT = {
+  carbon: new THREE.MeshPhysicalMaterial({ color: 0x141518, roughness: 0.38, metalness: 0.25, clearcoat: 0.6, clearcoatRoughness: 0.25, side: THREE.DoubleSide }),
+  rubber: new THREE.MeshStandardMaterial({ color: 0x1a1a1b, roughness: 0.92, metalness: 0, side: THREE.DoubleSide }),
+  rim: new THREE.MeshStandardMaterial({ color: 0x2a2c30, roughness: 0.3, metalness: 0.9, side: THREE.DoubleSide }),
+  titanium: new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.35, metalness: 0.85, side: THREE.DoubleSide }),
+  cockpit: new THREE.MeshStandardMaterial({ color: 0x060607, roughness: 0.9 }),
+  visor: new THREE.MeshPhysicalMaterial({ color: 0x111111, roughness: 0.05, metalness: 0.6, clearcoat: 1 }),
+  stripe: new THREE.MeshStandardMaterial({ color: 0xf1d21a, roughness: 0.6, side: THREE.DoubleSide }),
+};
+const PAINTED = new Set(['monocoque', 'sidepods', 'engine-cover']);
+function pieceGeo(C, skipTris) {
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(C.v, 3));
+  const idx = []; for (let j = 0; j < C.q.length; j += 4) { const [a, b, c, d] = C.q.slice(j, j + 4); idx.push(a, b, c, a, c, d); }
+  g.setIndex(idx); g.computeVertexNormals(); return g;
+}
+function buildCar(color, ghost = false) {
+  const root = new THREE.Group(), wheels = [], front = []; let drs = null;
+  const paint = new THREE.MeshPhysicalMaterial({ color, roughness: 0.32, metalness: 0.12, clearcoat: 1, clearcoatRoughness: 0.05, side: THREE.DoubleSide });
+  const mats = [];
+  const M = m => { if (!ghost) return m; const c = m.clone(); c.transparent = true; c.opacity = 0.28; c.depthWrite = false; mats.push(c); return c; };
+  const add = (parent, mesh) => { mesh.castShadow = !ghost; mesh.receiveShadow = !ghost; parent.add(mesh); return mesh; };
   for (const P of CAR.parts) for (const C of P.pieces) {
-    if (C.internal) continue;
-    const pos = [];
-    for (let j = 0; j < C.e.length; j += 2) { const a = C.e[j] * 3, b = C.e[j + 1] * 3; pos.push(C.v[a], C.v[a + 1], C.v[a + 2], C.v[b], C.v[b + 1], C.v[b + 2]); }
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    const L = new THREE.LineSegments(g, mat);
-    if (C.axis) {   // pivot group so tyres spin (and front ones steer) and the DRS flap pitches
+    if (C.internal || !C.q.length) continue;
+    const id = C.id, isWheel = /^wheel/.test(id);
+    const mat = PAINTED.has(id) ? paint : isWheel ? MAT.rubber : id === 'halo' ? MAT.titanium : MAT.carbon;
+    const g = pieceGeo(C), mesh = new THREE.Mesh(g, M(mat));
+    if (C.axis) {   // pivot so tyres spin (and front ones steer) and the DRS flap pitches
       const piv = new THREE.Group(), c = C.axis.c; piv.position.set(c[0], c[1], c[2]); g.translate(-c[0], -c[1], -c[2]);
-      const spin = new THREE.Group(); spin.add(L); piv.add(spin); root.add(piv);
-      if (C.id === 'drs') drs = spin; else { wheels.push(spin); if (c[0] > 0) front.push(piv); }
-    } else root.add(L);
+      const spin = new THREE.Group(); add(spin, mesh); piv.add(spin); root.add(piv);
+      if (id === 'drs') drs = spin;
+      else {
+        wheels.push(spin); if (c[0] > 0) front.push(piv);
+        // rim: dished disc + five spokes + centre nut, and a compound stripe on the outer sidewall
+        const w = c[0] > 0 ? 0.30 : 0.40, so = Math.sign(c[2]), zf = so * w / 2 * 0.88;
+        const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.235, 0.02, 32), M(MAT.rim)); disc.rotation.x = Math.PI / 2; disc.position.z = zf - so * 0.04; add(spin, disc);
+        for (let k = 0; k < 5; k++) { const sp = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.035, 0.02), M(MAT.rim)); const a = k / 5 * Math.PI * 2; sp.position.set(Math.cos(a) * 0.12, Math.sin(a) * 0.12, zf); sp.rotation.z = a; add(spin, sp); }
+        const nut = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.06, 6), M(MAT.rim)); nut.rotation.x = Math.PI / 2; nut.position.z = zf + so * 0.02; add(spin, nut);
+        const ring = new THREE.Mesh(new THREE.RingGeometry(0.29, 0.305, 40), M(MAT.stripe)); ring.position.z = so * w / 2 * 0.99; if (so < 0) ring.rotation.y = Math.PI; add(spin, ring);
+      }
+    } else add(root, mesh);
   }
-  return { root, wheels, front, get drs() { return drs; }, mat };
+  // floor plank, cockpit opening, driver helmet, a rear light that glows under braking
+  { const s = new THREE.Shape(); [[1.15, 0.30], [0.60, 0.80], [-1.45, 0.84], [-1.90, 0.62], [-1.90, -0.62], [-1.45, -0.84], [0.60, -0.80], [1.15, -0.30]].forEach(([x, z], i) => i ? s.lineTo(x, -z) : s.moveTo(x, -z));
+    const fl = new THREE.Mesh(new THREE.ExtrudeGeometry(s, { depth: 0.03, bevelEnabled: false }), M(MAT.carbon)); fl.rotation.x = -Math.PI / 2; fl.position.y = 0.05; add(root, fl); }
+  const hole = new THREE.Mesh(new THREE.CircleGeometry(1, 28), M(MAT.cockpit)); hole.scale.set(0.35, 0.26, 1); hole.rotation.x = -Math.PI / 2; hole.position.set(0.18, 0.655, 0); root.add(hole);
+  const helmet = add(root, new THREE.Mesh(new THREE.SphereGeometry(0.13, 24, 16), M(new THREE.MeshPhysicalMaterial({ color: 0xf4f4f4, roughness: 0.25, clearcoat: 1 })))); helmet.position.set(0.08, 0.78, 0);
+  const visor = add(root, new THREE.Mesh(new THREE.SphereGeometry(0.133, 20, 10, -0.9, 1.8, 1.2, 0.55), M(MAT.visor))); visor.position.copy(helmet.position); visor.rotation.y = Math.PI / 2;
+  const rearLight = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.06, 0.16), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 0.01, 0.01) })); rearLight.position.set(-2.18, 0.36, 0); root.add(rearLight);
+  scene.add(root);
+  return { root, wheels, front, get drs() { return drs; }, paint, rearLight, mats };
 }
 
 // ============================================================ input (keyboard + mouse; mouse steering through pointer lock)
@@ -304,12 +402,9 @@ const audio = {
 };
 
 // ============================================================ game state
-const player = { car: buildCar(HUE, 0.6), kx: 0, kz: 0, spin: 0, s: 0, lat: 0, x: 0, z: 0, h: 0, v: 0, yaw: 0, idx: S0, lap: 0, lapStart: 0, lastLap: null, best: store.get('apexgp.best', null), dist: 0, gear: 1, rpm: 4000, off: false, wheelA: 0, drsK: 0, finished: false, half: false };
-scene.add(player.car.root);
-const rivals = RIVAL_COL.map((c, i) => ({ car: buildCar(c, 0.5), name: RIVAL_NAMES[i], col: c, s: 0, lane: 0, laneT: 0, v: 0, skill: 0.93 + i * 0.022, lap: 0, dist: 0, wheelA: 0, finished: false, time: 0 }));
-rivals.forEach(r => scene.add(r.car.root));
-const ghost = { car: buildCar(HUE, 0.14), rec: [], best: store.get('apexgp.ghost', null) };
-scene.add(ghost.car.root);
+const player = { car: buildCar(PLAYER_COL), kx: 0, kz: 0, spin: 0, s: 0, lat: 0, x: 0, z: 0, h: 0, v: 0, yaw: 0, idx: S0, lap: 0, lapStart: 0, lastLap: null, best: store.get('apexgp.best', null), dist: 0, gear: 1, rpm: 4000, off: false, wheelA: 0, drsK: 0, finished: false, half: false };
+const rivals = RIVAL_COL.map((c, i) => ({ car: buildCar(c), name: RIVAL_NAMES[i], col: c, s: 0, lane: 0, laneT: 0, v: 0, skill: 0.93 + i * 0.022, lap: 0, dist: 0, wheelA: 0, finished: false, time: 0 }));
+const ghost = { car: buildCar(PLAYER_COL, true), rec: [], best: store.get('apexgp.ghost', null) };
 const state = { mode: 'menu', type: 'race', menu: 0, t: 0, raceT: 0, lights: 0, goAt: 0, msg: '', msgT: 0, mirror: store.get('apexgp.mirror', true), paused: false, results: null, shake: 0, hitGlow: 0 };
 applyMirror();
 
@@ -618,7 +713,7 @@ function drawHUD(dt) {
       plate(cx - X(400), ly - X(64), X(800), X(128));
       for (let i = 0; i < 5; i++) {
         const lx = cx + (i - 2) * X(150); hud.strokeStyle = cyan(0.7); hud.lineWidth = 2; hud.beginPath(); hud.arc(lx, ly, X(40), 0, Math.PI * 2); hud.stroke();
-        if (i < on && !out) { const gr = hud.createRadialGradient(lx, ly, 0, lx, ly, X(80)); gr.addColorStop(0, white(0.95)); gr.addColorStop(0.4, white(0.7)); gr.addColorStop(0.55, cyan(0.2)); gr.addColorStop(1, cyan(0)); hud.fillStyle = gr; hud.beginPath(); hud.arc(lx, ly, X(80), 0, Math.PI * 2); hud.fill(); }
+        if (i < on && !out) { const gr = hud.createRadialGradient(lx, ly, 0, lx, ly, X(80)); gr.addColorStop(0, 'rgba(255,190,170,1)'); gr.addColorStop(0.35, 'rgba(255,30,20,0.95)'); gr.addColorStop(0.55, 'rgba(255,0,0,0.25)'); gr.addColorStop(1, 'rgba(255,0,0,0)'); hud.fillStyle = gr; hud.beginPath(); hud.arc(lx, ly, X(80), 0, Math.PI * 2); hud.fill(); }
       }
       if (out) text('GO', cx, ly + X(22), X(64), acc(1 - (state.raceT - state.goAt) / 1.2), 600, F.ui, 'center', X(24));
     }
@@ -685,10 +780,12 @@ function frame(now) {
   else { readInput(dt); if (state.mode === 'menu') { placeOnTrack(player, -6, 0); player.v = 0; ghost.car.root.visible = false; rivals.forEach(r => { r.car.root.visible = true; placeOnTrack(r, -18 - rivals.indexOf(r) * 10, rivals.indexOf(r) % 2 ? -3 : 3); }); } }
   if (state.msgT > 0) state.msgT -= dt;
   if (!state.paused) { sparks.step(dt); state.shake *= Math.exp(-dt * 5); state.hitGlow *= Math.exp(-dt * 4); }
-  compMat.uniforms.k.value = 0.5 + state.hitGlow * 0.6;
+  compMat.uniforms.k.value = 0.22 + state.hitGlow * 0.5;
   syncCar(player, player.car, dt, input.steer, player.drsK);
   rivals.forEach(r => syncCar(r, r.car, dt, 0, 0));
   updateCamera(dt);
+  sun.position.set(player.x + 28, 70, player.z + 18); sun.target.position.set(player.x, 0, player.z);
+  player.car.rearLight.material.color.setRGB(input.brk > 0 && state.mode === 'race' ? 4 : 0.25, input.brk > 0 && state.mode === 'race' ? 0.1 : 0.01, 0.01);
   // audio
   let near = 0, rr = 4000;
   for (const r of rivals) if (r.car.root.visible) { const d = Math.hypot(r.x - player.x, r.z - player.z); const k = Math.max(0, 1 - d / 60); if (k > near) { near = k; rr = gearRpm(r.v).rpm; } }

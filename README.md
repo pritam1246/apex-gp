@@ -1,7 +1,7 @@
 # APEX GP — hologram racer
 
-A wireframe F1-style racing game built for a single-glass Pepper's ghost box
-(laptop screen face-down, 45° glass). Play it at https://pritam1246.github.io/apex-gp/
+A realistic night-race F1-style game (black sky, so it also works in a single-glass Pepper's ghost box
+laptop screen face-down, 45° glass). Play it at https://pritam1246.github.io/apex-gp/
 
 ## Controls (Bluetooth keyboard + mouse)
 - **W / ↑** or **left mouse**: throttle · **S / ↓** or **right mouse**: brake
